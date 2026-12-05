@@ -1031,6 +1031,25 @@ class Attention(nn.Module):
                                    zero_kv_mask=zero_kv_mask,
                                    is_cuda_graph=attn_metadata.is_cuda_graph)
 
+    def _maybe_capture_queries(self, q: torch.Tensor,
+                               attn_metadata: AttentionMetadata) -> None:
+        """Hand this layer's context-step queries to a compression manager that asked for them
+        (``KvCacheCompressionConfig.query_capture``). ``_attn_impl`` runs eagerly, outside any CUDA graph."""
+        capture = getattr(attn_metadata.kv_cache_manager, "query_capture", None)
+        if (capture is None or attn_metadata.num_contexts == 0
+                or not capture.captures(self.layer_idx)):
+            return
+        if self.rope_fusion:
+            raise RuntimeError(
+                "KV-cache query capture needs post-RoPE queries, but RoPE is "
+                "fused into the attention kernel for this layer; use a "
+                "compression config with changes_physical_kv_length")
+        num_contexts = attn_metadata.num_contexts
+        capture.record(self.layer_idx, q,
+                       attn_metadata.request_ids[:num_contexts],
+                       attn_metadata.seq_lens[:num_contexts].tolist(),
+                       self.num_heads, self.head_dim)
+
     def _attn_impl(
         self,
         q: torch.Tensor,
@@ -1071,6 +1090,7 @@ class Attention(nn.Module):
             k = k[:num_tokens, :]
         if v is not None:
             v = v[:num_tokens, :]
+        self._maybe_capture_queries(q, attn_metadata)
 
         # Helix CP generation path: get partial outputs with softmax stats,
         # then exchange and combine across CP ranks.

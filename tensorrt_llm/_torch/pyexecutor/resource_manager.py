@@ -70,6 +70,8 @@ if TYPE_CHECKING:
 
     from tensorrt_llm._torch.attention.backends.interface import \
         AttentionMetadata
+    from tensorrt_llm._torch.kv_cache_compression.query_capture import \
+        QueryCaptureBuffer
     from tensorrt_llm.llmapi.llm_args import (DecodingBaseConfig,
                                               KvCacheCompressionConfig)
 
@@ -3078,6 +3080,7 @@ class KVCacheCompressionManager(BaseResourceManager):
         self.pretrained_config = pretrained_config
         self.kv_cache_manager: Optional["KVCacheManagerV2"] = None
         self.draft_kv_cache_manager: Optional["KVCacheManagerV2"] = None
+        self.query_capture: Optional["QueryCaptureBuffer"] = None
 
     def bind_kv_cache_managers(
         self,
@@ -3100,6 +3103,31 @@ class KVCacheCompressionManager(BaseResourceManager):
         if draft_kv_cache_manager is not None:
             draft_kv_cache_manager.kv_compression_manages_history = (
                 self.config.changes_physical_kv_length)
+        self._init_query_capture(kv_cache_manager)
+
+    def _init_query_capture(self, kv_cache_manager: "KVCacheManagerV2") -> None:
+        """Create the query-capture buffer if the config asks for one, and expose it to the attention
+        layers through the target KV cache manager (which ``AttentionMetadata`` already carries)."""
+        num_layers = getattr(self.pretrained_config, "num_hidden_layers", None)
+        spec = (self.config.query_capture(num_layers)
+                if num_layers is not None else None)
+        if spec is None:
+            return
+        from ..kv_cache_compression.query_capture import QueryCaptureBuffer
+        if max(spec.layers) >= num_layers:
+            raise ValueError(f"query capture layers {spec.layers} exceed the "
+                             f"model's {num_layers} layers")
+        self.query_capture = QueryCaptureBuffer(
+            spec, max_slots=kv_cache_manager.max_batch_size)
+        kv_cache_manager.query_capture = self.query_capture
+
+    def query_window_end(self, request: "LlmRequest") -> int:
+        """Absolute position where a request's captured query window ends (exclusive).
+
+        Default: the end of the prefill. On a recompute replay the generated tokens are folded into the
+        prompt; a method that scores only the original prompt returns ``request.orig_prompt_len``.
+        """
+        return request.prompt_len
 
     @property
     def has_independent_draft_kv_cache(self) -> bool:
@@ -3215,6 +3243,12 @@ class KVCacheCompressionManager(BaseResourceManager):
         for req in scheduled_batch.context_requests:
             if req.is_first_context_chunk:
                 self.on_request_init(req)
+        if self.query_capture is not None:
+            self.query_capture.plan([
+                (req.py_request_id, req.py_seq_slot,
+                 req.context_current_position, self.query_window_end(req))
+                for req in scheduled_batch.context_requests
+            ])
         self.on_generation_step_begin(scheduled_batch)
 
     def update_resources(

@@ -2849,6 +2849,8 @@ class KVCacheManagerV2(BaseResourceManager):
                     )
         self.max_seq_len = max_seq_len
         self.max_batch_size = max_batch_size
+        # Set by a bound KV-cache compression manager whose config requests query capture.
+        self.query_capture = None
         self.max_cuda_graph_batch_size = max_cuda_graph_batch_size
         self.max_num_tokens = max_num_tokens
         self.kv_factor = 1 if kv_cache_type == CacheTypeCpp.SELFKONLY else 2

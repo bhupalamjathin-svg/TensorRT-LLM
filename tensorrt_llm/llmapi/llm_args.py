@@ -104,6 +104,8 @@ if TYPE_CHECKING:
 
     from tensorrt_llm._torch.attention.backends.sparse.qsa import (
         QSASparseMetadataParams, QSASparseParams)
+    from tensorrt_llm._torch.kv_cache_compression.query_capture import \
+        QueryCaptureSpec
     from tensorrt_llm._torch.model_config import ModelConfig
     from tensorrt_llm._torch.moe.fused_moe.moe_resolution import MoEImplRequest
     from tensorrt_llm._torch.virtual_memory import \
@@ -6024,6 +6026,16 @@ class KvCacheCompressionConfig(StrictBaseModel):
 
     def supports_speculative_decoding(self) -> bool:
         return False
+
+    def query_capture(self, num_layers: int) -> Optional["QueryCaptureSpec"]:
+        """Query rows this method needs from the attention layers during prefill.
+
+        Observation-window methods (which score the prompt with the attention of its last queries) return a
+        ``tensorrt_llm._torch.kv_cache_compression.query_capture.QueryCaptureSpec``; the bound compression
+        manager then receives those rows in ``on_context_step_end``. Requires the unfused-RoPE path, which
+        configs with ``changes_physical_kv_length`` already select. Default: no capture.
+        """
+        return None
 
 
 _TURBOQUANT_BITS = (2, 3, 4)
